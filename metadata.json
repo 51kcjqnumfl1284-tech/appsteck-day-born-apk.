@@ -1,0 +1,6 @@
+{
+  "name": "LifeAI Coach",
+  "description": "A luxury, premium daily routine, nutrition, and fitness assistant powered by Gemini AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

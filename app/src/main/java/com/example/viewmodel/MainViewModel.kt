@@ -38,6 +38,7 @@ class MainViewModel(
     private val _todayDate = MutableStateFlow(getTodayDateString())
     val todayDate: StateFlow<String> = _todayDate.asStateFlow()
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val todayStepLog: StateFlow<StepLog> = _todayDate.flatMapLatest { date ->
         repository.getStepLogFlow(date).map { it ?: StepLog(steps = 0, date = date) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StepLog(steps = 0, date = getTodayDateString()))

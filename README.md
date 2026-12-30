@@ -1,32 +1,35 @@
-# LifeAI Coach
+# LifeAI Coach — تطبيق Android حقيقي (APK)
 
-Android app (`com.aistudio.lifeaicoach.vpygxt`) configured with automated debug APK builds and direct downloads via **GitHub Actions** and **GitHub Releases**.
+تطبيق **LifeAI Coach** (`com.aistudio.lifeaicoach.vpygxt`) هو تطبيق Android أصلي مبني باستخدام **Kotlin + Jetpack Compose + Room SQLite**، متوافق مع **Android 7.0 حتى Android 16 (بما يشمل Android 14/15/16 وهواتف Samsung One UI)**.
 
-## Direct APK Download
+## روابط التنزيل المباشر (بعد رفع المشروع إلى GitHub)
 
-After the first workflow run completes on GitHub, the latest debug APK is available at:
+- **نسخة Release موقّعة (موصى بها للتثبيت الشخصي):**
+  ```text
+  https://github.com/appsteck/day-born-apk/releases/latest/download/LifeAI-Coach-release.apk
+  ```
+- **نسخة Debug:**
+  ```text
+  https://github.com/appsteck/day-born-apk/releases/latest/download/LifeAI-Coach-debug.apk
+  ```
 
-```text
-https://github.com/appsteck/day-born-apk/releases/latest/download/LifeAI-Coach-debug.apk
-```
+## خطوات التثبيت على هاتف Android / Samsung
 
-## How Automatic Builds Work
+1. حمّل ملف **`LifeAI-Coach-release.apk`** على الهاتف.
+2. افتح الملف من **مدير الملفات (My Files)** أو إشعارات المتصفح.
+3. إذا ظهرت رسالة أمان، اضغط **الإعدادات (Settings)** وفعّل **السماح بالتثبيت من هذا المصدر (Install unknown apps)**.
+4. اضغط **تثبيت (Install)** ثم **فتح (Open)** — التطبيق يعمل بشكل مستقل تماماً ويحفظ بياناتك محلياً داخل قاعدة بيانات Room على الهاتف.
 
-The workflow at `.github/workflows/build-debug-apk.yml` runs automatically on:
-- Pushes to `main` or `master` (updates the rolling `latest-debug` GitHub Release)
-- Version tags matching `v*` (publishes a versioned GitHub Release)
-- Manual runs via **Actions → Build Debug APK & Release → Run workflow**
+## المزايا المضمّنة في التطبيق
 
-Each run:
-1. Sets up JDK 21, Android SDK, and Gradle.
-2. Restores `debug.keystore` from the committed `debug.keystore.base64` (or generates a standard debug keystore if absent).
-3. Injects `GEMINI_API_KEY` into `.env` if configured as a GitHub Repository Secret (otherwise falls back to `.env.example`, keeping offline simulation mode active).
-4. Builds `:app:assembleDebug`, renames the APK to `LifeAI-Coach-debug.apk`, uploads it as a 30-day workflow artifact, and publishes it to **GitHub Releases** with SHA-256 metadata.
+- أيقونة مخصصة باللون الأسود والذهبي (Adaptive + Round لجميع الكثافات).
+- شاشة بداية أصلية (Splash Screen) متوافقة مع Android 12–16 وهواتف Samsung.
+- دعم كامل لجميع أحجام الشاشات واللوحيات والهواتف القابلة للطي.
+- دعم زر الرجوع (Back) ولوحة مفاتيح Samsung (`adjustResize` + `imePadding`).
+- حفظ محلي دائم لجميع بيانات المستخدم (الملف الشخصي، الروتين، الوجبات، الماء، الخطوات، والمحادثات).
+- تحسين أداء نسخة Release بتعطيل سجلات الشبكة التفصيلية (`HttpLoggingInterceptor.Level.NONE`).
 
-## Optional: Enable Live Gemini AI in Released APKs
+## إعداد GitHub Secrets الاختياري
 
-In your GitHub repository, go to **Settings → Secrets and variables → Actions → New repository secret**:
-- **Name:** `GEMINI_API_KEY`
-- **Value:** Your Gemini API key
-
-Re-run the workflow after adding the secret to bake it into the next APK build.
+- لتفعيل الذكاء الاصطناعي المباشر داخل الـ APK: أضف **`GEMINI_API_KEY`** في **Settings → Secrets and variables → Actions**.
+- للاحتفاظ بنفس مفتاح توقيع الـ Release عبر التحديثات المستقبلية: أضف **`RELEASE_KEYSTORE_BASE64`** و**`RELEASE_STORE_PASSWORD`** و**`RELEASE_KEY_PASSWORD`** (اختياري؛ وبدونها ينشئ البناء تلقائياً مفتاح توقيع Release جاهز للتثبيت الشخصي).

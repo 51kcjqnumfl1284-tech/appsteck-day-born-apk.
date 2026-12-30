@@ -1,29 +1,30 @@
-name: Build Debug APK & Release
+name: Build Android APKs & Release
 
 on:
   push:
     branches:
-      - main
-      - master
+      - "**"
     tags:
       - "v*"
   workflow_dispatch:
 
 concurrency:
-  group: android-debug-apk-${{ github.ref }}
+  group: android-apk-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-debug-apk:
-    name: Build & Publish Debug APK
+  build-apks:
+    name: Build & Publish Signed Release + Debug APKs
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     env:
-      APK_SOURCE_PATH: app/build/outputs/apk/debug/app-debug.apk
+      DEBUG_APK_SOURCE: app/build/outputs/apk/debug/app-debug.apk
+      RELEASE_APK_SOURCE: app/build/outputs/apk/release/app-release.apk
       APK_OUTPUT_DIR: dist
-      APK_FILE_NAME: LifeAI-Coach-debug.apk
+      DEBUG_APK_NAME: LifeAI-Coach-debug.apk
+      RELEASE_APK_NAME: LifeAI-Coach-release.apk
 
     steps:
       - name: Checkout repository
@@ -38,16 +39,33 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android SDK licenses & install required platform
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "platforms;android-36.1" "build-tools;36.0.0" || \
+              "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" || true
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare debug signing keystore
         run: |
+          KEYSTORE_READY=false
           if [ -s debug.keystore.base64 ]; then
-            echo "Decoding committed debug.keystore.base64..."
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          else
-            echo "debug.keystore.base64 not found or empty; generating a standard Android debug keystore..."
+            if tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null \
+              && keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+              KEYSTORE_READY=true
+            else
+              rm -f debug.keystore
+            fi
+          fi
+          if [ "$KEYSTORE_READY" != "true" ]; then
             keytool -genkeypair \
               -keystore debug.keystore \
               -storepass android \
@@ -58,7 +76,39 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+
+      - name: Prepare release signing keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          RELEASE_KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$RELEASE_KEYSTORE_FILE"
+            STORE_PW="$RELEASE_STORE_PASSWORD"
+            KEY_PW="$RELEASE_KEY_PASSWORD"
+            echo "Using repository release signing keystore."
+          else
+            RAND_PW=$(openssl rand -hex 24)
+            keytool -genkeypair \
+              -keystore "$RELEASE_KEYSTORE_FILE" \
+              -storepass "$RAND_PW" \
+              -alias upload \
+              -keypass "$RAND_PW" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=LifeAI Coach,O=Personal Release,C=US"
+            STORE_PW="$RAND_PW"
+            KEY_PW="$RAND_PW"
+            echo "Generated personal-install release keystore (set RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD secrets for consistent updates)."
+          fi
+          echo "KEYSTORE_PATH=$RELEASE_KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "::add-mask::$STORE_PW"
+          echo "::add-mask::$KEY_PW"
+          echo "STORE_PASSWORD=$STORE_PW" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
 
       - name: Configure optional Gemini API key
         env:
@@ -68,75 +118,117 @@ jobs:
             printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
             echo "Configured .env from repository secret GEMINI_API_KEY."
           else
-            echo "No GEMINI_API_KEY secret set; building with .env.example placeholder (offline fallback enabled)."
+            echo "No GEMINI_API_KEY secret set; using .env.example placeholder (offline fallback enabled)."
           fi
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x ./gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+      - name: Build Signed Release & Debug APKs
+        run: ./gradlew :app:assembleRelease :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
-      - name: Package APK & compute metadata
+      - name: Package & verify APKs
         id: apk_info
         run: |
-          if [ ! -f "$APK_SOURCE_PATH" ]; then
-            echo "Expected APK not found at $APK_SOURCE_PATH" >&2
+          if [ ! -f "$RELEASE_APK_SOURCE" ]; then
+            echo "Expected release APK not found at $RELEASE_APK_SOURCE" >&2
+            exit 1
+          fi
+          if [ ! -f "$DEBUG_APK_SOURCE" ]; then
+            echo "Expected debug APK not found at $DEBUG_APK_SOURCE" >&2
             exit 1
           fi
           mkdir -p "$APK_OUTPUT_DIR"
-          cp "$APK_SOURCE_PATH" "$APK_OUTPUT_DIR/$APK_FILE_NAME"
-          APK_SIZE=$(du -h "$APK_OUTPUT_DIR/$APK_FILE_NAME" | cut -f1)
-          APK_SHA256=$(sha256sum "$APK_OUTPUT_DIR/$APK_FILE_NAME" | awk '{print $1}')
+          cp "$RELEASE_APK_SOURCE" "$APK_OUTPUT_DIR/$RELEASE_APK_NAME"
+          cp "$DEBUG_APK_SOURCE" "$APK_OUTPUT_DIR/$DEBUG_APK_NAME"
+
+          # Verify APK signatures when apksigner is available
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_OUTPUT_DIR/$RELEASE_APK_NAME"
+            "$APKSIGNER" verify --print-certs "$APK_OUTPUT_DIR/$DEBUG_APK_NAME"
+          fi
+
+          REL_SIZE=$(du -h "$APK_OUTPUT_DIR/$RELEASE_APK_NAME" | cut -f1)
+          REL_SHA=$(sha256sum "$APK_OUTPUT_DIR/$RELEASE_APK_NAME" | awk '{print $1}')
+          DBG_SIZE=$(du -h "$APK_OUTPUT_DIR/$DEBUG_APK_NAME" | cut -f1)
+          DBG_SHA=$(sha256sum "$APK_OUTPUT_DIR/$DEBUG_APK_NAME" | awk '{print $1}')
           SHORT_SHA=$(echo "$GITHUB_SHA" | cut -c1-7)
-          echo "size=$APK_SIZE" >> "$GITHUB_OUTPUT"
-          echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+
+          echo "rel_size=$REL_SIZE" >> "$GITHUB_OUTPUT"
+          echo "rel_sha=$REL_SHA" >> "$GITHUB_OUTPUT"
+          echo "dbg_size=$DBG_SIZE" >> "$GITHUB_OUTPUT"
+          echo "dbg_sha=$DBG_SHA" >> "$GITHUB_OUTPUT"
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
-          echo "Packaged $APK_OUTPUT_DIR/$APK_FILE_NAME ($APK_SIZE)"
 
       - name: Determine release metadata
         id: release_meta
         run: |
+          SHOULD_RELEASE="false"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG_NAME="$GITHUB_REF_NAME"
-            RELEASE_NAME="LifeAI Coach $GITHUB_REF_NAME (Debug APK)"
+            RELEASE_NAME="LifeAI Coach $GITHUB_REF_NAME"
+            SHOULD_RELEASE="true"
           else
-            TAG_NAME="latest-debug"
-            RELEASE_NAME="LifeAI Coach Latest Debug APK"
+            TAG_NAME="latest-release"
+            RELEASE_NAME="LifeAI Coach Latest APK (Signed Release + Debug)"
+            if [[ "$GITHUB_REF_NAME" == "main" || "$GITHUB_REF_NAME" == "master" || "$GITHUB_REF_NAME" == "${{ github.event.repository.default_branch }}" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+              SHOULD_RELEASE="true"
+            fi
           fi
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK as workflow artifact
+      - name: Upload APKs as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LifeAI-Coach-debug-apk
-          path: ${{ env.APK_OUTPUT_DIR }}/${{ env.APK_FILE_NAME }}
+          name: LifeAI-Coach-APKs
+          path: ${{ env.APK_OUTPUT_DIR }}/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish Debug APK to GitHub Releases
+      - name: Publish Signed Release & Debug APKs to GitHub Releases
+        if: steps.release_meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.release_meta.outputs.release_name }}
           make_latest: "true"
-          files: ${{ env.APK_OUTPUT_DIR }}/${{ env.APK_FILE_NAME }}
+          fail_on_unmatched_files: true
+          files: |
+            ${{ env.APK_OUTPUT_DIR }}/${{ env.RELEASE_APK_NAME }}
+            ${{ env.APK_OUTPUT_DIR }}/${{ env.DEBUG_APK_NAME }}
           body: |
-            Automated debug APK build for **LifeAI Coach** (`com.aistudio.lifeaicoach.vpygxt`).
+            Automated Android build for **LifeAI Coach** (`com.aistudio.lifeaicoach.vpygxt`).
 
-            ### Direct Download
-            Download **`LifeAI-Coach-debug.apk`** from the assets below, or use the permanent latest download link:
-            `https://github.com/${{ github.repository }}/releases/latest/download/LifeAI-Coach-debug.apk`
+            ### Direct Download (Recommended: Signed Release APK)
+            - **Release APK (Signed, Standalone):** `https://github.com/${{ github.repository }}/releases/latest/download/LifeAI-Coach-release.apk`
+            - **Debug APK:** `https://github.com/${{ github.repository }}/releases/latest/download/LifeAI-Coach-debug.apk`
 
             ### Build Details
-            - **Commit:** `${{ steps.apk_info.outputs.short_sha }}`
-            - **Workflow Run:** #${{ github.run_number }}
-            - **File Size:** `${{ steps.apk_info.outputs.size }}`
-            - **SHA-256:** `${{ steps.apk_info.outputs.sha256 }}`
+            - **Release APK:** `${{ steps.apk_info.outputs.rel_size }}` | SHA-256: `${{ steps.apk_info.outputs.rel_sha }}`
+            - **Debug APK:** `${{ steps.apk_info.outputs.dbg_size }}` | SHA-256: `${{ steps.apk_info.outputs.dbg_sha }}`
+            - **Commit:** `${{ steps.apk_info.outputs.short_sha }}` | **Run:** #${{ github.run_number }}
 
-            > Install note: On Android, enable **Install unknown apps** for your browser or file manager before opening the APK.
+            > Android/Samsung install note: Download `LifeAI-Coach-release.apk`, open it, and allow **Install unknown apps** for your browser or file manager.
 
-      - name: Clean up temporary secrets & keystore
+      - name: Write job summary
         if: always()
-        run: rm -f debug.keystore .env
+        run: |
+          {
+            echo "## LifeAI Coach Android APK Build"
+            if [ -f "$APK_OUTPUT_DIR/$RELEASE_APK_NAME" ]; then
+              echo "- **Signed Release APK:** \`$RELEASE_APK_NAME\` (${{ steps.apk_info.outputs.rel_size }})"
+              echo "- **Release Download:** https://github.com/${{ github.repository }}/releases/latest/download/$RELEASE_APK_NAME"
+              echo "- **Debug APK:** \`$DEBUG_APK_NAME\` (${{ steps.apk_info.outputs.dbg_size }})"
+              echo "- **Debug Download:** https://github.com/${{ github.repository }}/releases/latest/download/$DEBUG_APK_NAME"
+            else
+              echo "Build failed before packaging the APKs. Check the failed step logs above."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary secrets & keystores
+        if: always()
+        run: rm -f debug.keystore .env "$RUNNER_TEMP/my-upload-key.jks"

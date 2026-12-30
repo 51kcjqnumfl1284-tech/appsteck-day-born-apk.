@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -15,6 +16,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -65,6 +68,14 @@ fun MainLayout(viewModel: MainViewModel) {
 
     val isDark = isSystemInDarkTheme()
 
+    BackHandler(enabled = showScanScreen || currentScreen != "dashboard") {
+        if (showScanScreen) {
+            showScanScreen = false
+        } else {
+            currentScreen = "dashboard"
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
@@ -81,7 +92,16 @@ fun MainLayout(viewModel: MainViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding(),
+            contentAlignment = Alignment.TopCenter
         ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 700.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+            ) {
             AnimatedContent(
                 targetState = if (showScanScreen) "scanner" else currentScreen,
                 transitionSpec = {
@@ -121,6 +141,7 @@ fun MainLayout(viewModel: MainViewModel) {
                         onClose = { showScanScreen = false }
                     )
                 }
+            }
             }
         }
     }
@@ -647,12 +668,12 @@ fun DashboardScreen(
                 valueText = "${todayStepLog.steps}",
                 targetText = "10k",
                 color = CarbGreen,
-                icon = Icons.Default.DirectionsRun
+                icon = Icons.AutoMirrored.Filled.DirectionsRun
             )
 
             // Calories Progress
             ProgressRingWidget(
-                progress = (totalCaloriesConsumed.toFloat() / userProfile.calorieTargetKcal.toFloat()).coerceIn(0f, 1f),
+                progress = (totalCaloriesConsumed.toFloat() / userProfile.calorieTargetKcal.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
                 title = "السعرات",
                 valueText = "$totalCaloriesConsumed",
                 targetText = "${userProfile.calorieTargetKcal} kcal",
@@ -662,7 +683,7 @@ fun DashboardScreen(
 
             // Water Progress
             ProgressRingWidget(
-                progress = (totalWaterConsumed.toFloat() / userProfile.waterTargetMl.toFloat()).coerceIn(0f, 1f),
+                progress = (totalWaterConsumed.toFloat() / userProfile.waterTargetMl.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
                 title = "الماء",
                 valueText = "${totalWaterConsumed}ml",
                 targetText = "${userProfile.waterTargetMl}ml",
@@ -831,7 +852,7 @@ fun DashboardScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = Icons.Default.DirectionsWalk,
+                        imageVector = Icons.AutoMirrored.Filled.DirectionsWalk,
                         contentDescription = "إضافة خطوات",
                         tint = CarbGreen,
                         modifier = Modifier.size(28.dp)
